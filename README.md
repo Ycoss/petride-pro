@@ -1,13 +1,14 @@
-# PetRide
+# PetRide Pro
 
-Aplicación de viajes para mascotas que usa Redis Cloud como base de datos clave-valor.
+Proyecto final de Bases de Datos Avanzadas. Es la evolución de [PetRide](https://github.com/Ycoss/petride) (segundo parcial): la app de viajes para mascotas ahora protege los viajes contra la concurrencia y va a sumar PostgreSQL para cuentas, pagos y auditoría.
 
-Versión web: https://petride.streamlit.app/
+- Redis: lo que cambia todo el tiempo y dura poco (choferes en línea, solicitudes, jaulas libres).
+- PostgreSQL (en construcción): lo que no se puede perder (cuentas, billetera, cobros, historial).
 
 ## Requerimientos
 
 - Python 3.10+
-- Base de datos en Redis Cloud
+- Base de datos en Redis Cloud (o Redis local)
 
 ## Instalación
 
@@ -18,7 +19,7 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-Poner en `.env` la URL de conexión de Redis Cloud.
+Poner en `.env` la URL de conexión de Redis.
 
 ## Ejecución
 
@@ -43,30 +44,53 @@ streamlit run web.py
 
 - `config.py` conexión a Redis
 - `models.py` modelos Mascota, Chofer y Viaje (redis-om)
-- `operacion.py` choferes en línea, solicitudes y viajes
+- `operacion.py` choferes en línea, solicitudes y viajes (Lua y WATCH)
+- `concurrencia.py` laboratorio: muchos choferes aceptan el mismo viaje al mismo tiempo
 - `app.py` menú en terminal
 - `web.py` interfaz web
 - `seed.py` datos iniciales
-- `docs/` documento del proyecto
 
 ## Claves
 
 | Clave | Tipo | TTL |
 |---|---|---|
-| `petride:mascota:<pk>` | hash | - |
-| `petride:chofer:<pk>` | hash | - |
-| `petride:viaje:<pk>` | hash | - |
-| `petride:online:<pk>` | string | 60 s |
-| `petride:jaulas:<pk>` | string | - |
-| `petride:folio` | string | - |
-| `petride:solicitud:<folio>` | hash | 120 s |
-| `petride:completados` | string | - |
+| `petridepro:mascota:<pk>` | hash | - |
+| `petridepro:chofer:<pk>` | hash | - |
+| `petridepro:viaje:<pk>` | hash | - |
+| `petridepro:online:<pk>` | string | 60 s |
+| `petridepro:jaulas:<pk>` | string | - |
+| `petridepro:folio` | string | - |
+| `petridepro:solicitud:<folio>` | hash | 120 s / 2 h |
+| `petridepro:activas` | sorted set | - |
+| `petridepro:completados` | string | - |
+
+`petridepro:activas` guarda los folios vivos con su hora de expiración, así el panel ya no recorre todos los folios de la historia.
+
+## Concurrencia
+
+En PetRide, `aceptar_viaje` leía el estado de la solicitud y después lo cambiaba en otro paso. Si dos choferes aceptaban al mismo tiempo, los dos leían `solicitado` y los dos se quedaban con el viaje (y uno perdía una jaula para siempre).
+
+| Operación | Cómo se protege |
+|---|---|
+| Aceptar viaje | Script Lua: revisa el estado, resta la jaula y asigna el chofer en un solo paso atómico |
+| Completar viaje | Script Lua: solo el primero que completa guarda el historial y regresa la jaula |
+| Contraoferta | WATCH + MULTI/EXEC: si otro cambió la solicitud antes, no se aplica |
+| Solicitar viaje | MULTI/EXEC: HSET, EXPIRE y ZADD entran juntos |
+
+Probarlo:
+
+```bash
+python concurrencia.py v1 10   # como en PetRide: los 10 choferes reciben "aceptado"
+python concurrencia.py v2 10   # con Lua: solo uno gana el viaje
+```
+
+## Nota sobre redis-om
+
+En redis-om 1.2 el índice se activa con `index=True` en la clase (`class Mascota(HashModel, index=True)`). Si se pone `index = True` dentro de `Meta`, la librería no lo lee y `.find()` falla con `RedisModelError` (en `redis_om/model/model.py` se toma de `kwargs.get("index")`).
 
 ## Comandos en la terminal
 
 Requiere `redis-cli` (en Mac: `brew install redis`). La contraseña no se escribe: se toma del `.env`.
-
-Conectarse a Redis Cloud:
 
 ```bash
 source .env
@@ -76,27 +100,11 @@ redis-cli -u "$REDIS_URL" --no-auth-warning
 Dentro de `redis-cli`:
 
 ```
-PING                                   # responde PONG si hay conexión
-KEYS petride:*                         # lista las claves del proyecto
-HGETALL petride:mascota:<pk>           # ver una mascota (hash)
-HGET petride:mascota:<pk> nombre       # ver un solo campo
-TYPE petride:mascota:<pk>              # tipo de dato (hash)
-HGETALL petride:solicitud:<folio>      # ver una solicitud de viaje
-GET petride:folio                      # ultimo folio
-GET petride:completados                # viajes completados
-GET petride:online:<pk>                # zona del chofer, (nil) si ya expiro
-TTL petride:solicitud:<folio>          # segundos que le quedan
-SET petride:prueba hola EX 30          # crear una clave con ttl de 30 s
-INCR petride:prueba:contador           # contador atomico
-DEL petride:prueba petride:prueba:contador
+PING                                       # responde PONG si hay conexión
+SCAN 0 MATCH petridepro:* COUNT 100        # lista las claves del proyecto
+HGETALL petridepro:solicitud:<folio>       # ver una solicitud de viaje
+ZRANGE petridepro:activas 0 -1 WITHSCORES  # folios activos y cuándo expiran
+GET petridepro:jaulas:<pk>                 # jaulas libres del chofer
+TTL petridepro:solicitud:<folio>           # segundos que le quedan
 EXIT
-```
-
-Desde Python:
-
-```bash
-python seed.py            # carga datos si la base esta vacia
-python seed.py --reset    # borra y vuelve a cargar los datos de prueba
-python app.py             # menu en terminal
-streamlit run web.py      # version web local
 ```
