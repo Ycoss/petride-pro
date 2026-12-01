@@ -1,6 +1,6 @@
 # PetRide Pro
 
-Proyecto final de Bases de Datos Avanzadas. Es la evolución de [PetRide](https://github.com/Ycoss/petride) (segundo parcial): la app de viajes para mascotas ahora protege los viajes contra la concurrencia y va a sumar PostgreSQL para cuentas, pagos y auditoría.
+Proyecto final de Bases de Datos Avanzadas. Es la evolución de [PetRide](https://github.com/Ycoss/petride) (segundo parcial): la app de viajes para mascotas ahora protege los viajes contra la concurrencia y suma PostgreSQL para cuentas, pagos y auditoría.
 
 - Redis: lo que cambia todo el tiempo y dura poco (choferes en línea, solicitudes, jaulas libres).
 - PostgreSQL: lo que no se puede perder (cuentas, billetera, cobros, historial y auditoría).
