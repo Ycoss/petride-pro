@@ -12,7 +12,7 @@ class Mascota(HashModel, index=True):
 
     class Meta:
         database = redis_conn
-        global_key_prefix = "petride"
+        global_key_prefix = "petridepro"
         model_key_prefix = "mascota"
 
 
@@ -24,7 +24,7 @@ class Chofer(HashModel, index=True):
 
     class Meta:
         database = redis_conn
-        global_key_prefix = "petride"
+        global_key_prefix = "petridepro"
         model_key_prefix = "chofer"
 
 
@@ -38,5 +38,5 @@ class Viaje(HashModel, index=True):
 
     class Meta:
         database = redis_conn
-        global_key_prefix = "petride"
+        global_key_prefix = "petridepro"
         model_key_prefix = "viaje"

@@ -48,11 +48,11 @@ with inicio:
         a, b, c = st.columns(3)
         a.metric("Choferes en línea", len(en_linea))
         b.metric("Solicitudes activas", len(solicitudes))
-        c.metric("Viajes completados", r.get("petride:completados") or 0)
+        c.metric("Viajes completados", r.get("petridepro:completados") or 0)
         izq, der = st.columns(2)
         izq.subheader(":material/person_pin_circle: Choferes en línea")
         izq.dataframe([{"Chofer": ch.nombre, "Zona": ch.zona,
-                        "Jaulas libres": int(r.get(f"petride:jaulas:{ch.pk}") or 0)} for ch in en_linea],
+                        "Jaulas libres": int(r.get(f"petridepro:jaulas:{ch.pk}") or 0)} for ch in en_linea],
                       hide_index=True, width="stretch")
         der.subheader(":material/pending_actions: Solicitudes activas")
         der.dataframe(solicitudes, hide_index=True, width="stretch")

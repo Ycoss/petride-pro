@@ -11,15 +11,9 @@ if Mascota.find().all() and "--reset" not in sys.argv:
     print("ya hay datos, para reiniciar usa: python seed.py --reset")
     sys.exit()
 
-# limpiar datos anteriores
-for chofer in Chofer.find().all():
-    r.delete(f"petride:online:{chofer.pk}", f"petride:jaulas:{chofer.pk}")
-for folio in range(1, int(r.get("petride:folio") or 0) + 1):
-    r.delete(f"petride:solicitud:{folio}")
-r.delete("petride:folio", "petride:completados")
-for modelo in [Mascota, Chofer, Viaje]:
-    for objeto in modelo.find().all():
-        modelo.delete(objeto.pk)
+# limpiar datos anteriores (scan no bloquea a redis como keys)
+for k in r.scan_iter("petridepro:*"):
+    r.delete(k)
 
 # mascotas y choferes
 firulais = Mascota(nombre="Firulais", especie="perro", tamano="grande", peso_kg=32.5, dueno="Ana").save()

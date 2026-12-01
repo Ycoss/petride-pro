@@ -113,7 +113,7 @@ while True:
     elif opcion == "10":
         for v in Viaje.find().all():
             print(f"Folio {v.folio}: {v.mascota} -> {v.destino} | {v.chofer} | ${v.tarifa}")
-        print("Viajes completados:", r.get("petride:completados") or 0)
+        print("Viajes completados:", r.get("petridepro:completados") or 0)
 
     elif opcion == "0":
         break
