@@ -45,7 +45,7 @@ def respaldar_postgres(destino):
 
 
 def respaldar_redis(destino):
-    r = redis.from_url(os.getenv("REDIS_URL"))  # sin decode: DUMP regresa bytes
+    r = redis.from_url(os.getenv("REDIS_URL_ADMIN") or os.getenv("REDIS_URL"))  # sin decode: DUMP regresa bytes
     archivo = destino / "redis.jsonl"
     claves = 0
     with archivo.open("w") as f:

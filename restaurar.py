@@ -40,7 +40,7 @@ subprocess.run([buscar("pg_restore"), "--clean", "--if-exists", "--single-transa
                 "--dbname", os.getenv("URL_ADMIN"), str(carpeta / manifiesto["postgres"]["archivo"])], check=True)
 
 # 3. redis: RESTORE con REPLACE y el ttl que le quedaba a cada clave
-r = redis.from_url(os.getenv("REDIS_URL"))
+r = redis.from_url(os.getenv("REDIS_URL_ADMIN") or os.getenv("REDIS_URL"))  # RESTORE es comando peligroso: solo el admin
 with r.pipeline(transaction=False) as p:
     for linea in (carpeta / manifiesto["redis"]["archivo"]).read_text().splitlines():
         c = json.loads(linea)
