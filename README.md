@@ -3,12 +3,13 @@
 Proyecto final de Bases de Datos Avanzadas. Es la evolución de [PetRide](https://github.com/Ycoss/petride) (segundo parcial): la app de viajes para mascotas ahora protege los viajes contra la concurrencia y va a sumar PostgreSQL para cuentas, pagos y auditoría.
 
 - Redis: lo que cambia todo el tiempo y dura poco (choferes en línea, solicitudes, jaulas libres).
-- PostgreSQL (en construcción): lo que no se puede perder (cuentas, billetera, cobros, historial).
+- PostgreSQL: lo que no se puede perder (cuentas, billetera, cobros, historial y auditoría).
 
 ## Requerimientos
 
 - Python 3.10+
 - Base de datos en Redis Cloud (o Redis local)
+- PostgreSQL 14+ (y `psql`)
 
 ## Instalación
 
@@ -19,7 +20,15 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-Poner en `.env` la URL de conexión de Redis.
+Poner en `.env` la URL de Redis y la de PostgreSQL (con el usuario `app_web`).
+
+Crear la base relacional (con el usuario dueño de la base):
+
+```bash
+psql "$URL_ADMIN" -f sql/01_crear_bd.sql
+psql "$URL_ADMIN" -f sql/02_funciones.sql
+psql "$URL_ADMIN" -v clave_app='...' -v clave_reportes='...' -v clave_auditor='...' -f sql/03_roles.sql
+```
 
 ## Ejecución
 
@@ -42,10 +51,14 @@ streamlit run web.py
 
 ## Archivos
 
-- `config.py` conexión a Redis
+- `config.py` conexión a Redis y PostgreSQL
+- `pagos.py` cuentas, recargas y cobros (llama a las funciones de PostgreSQL)
+- `sql/01_crear_bd.sql` tablas, restricciones, índices, vista y diccionario de datos
+- `sql/02_funciones.sql` funciones de cobro y triggers de auditoría (PL/pgSQL)
+- `sql/03_roles.sql` usuarios, roles y privilegios
 - `models.py` modelos Mascota, Chofer y Viaje (redis-om)
 - `operacion.py` choferes en línea, solicitudes y viajes (Lua y WATCH)
-- `concurrencia.py` laboratorio: muchos choferes aceptan el mismo viaje al mismo tiempo
+- `concurrencia.py` laboratorio: muchos hilos hacen la misma operación al mismo tiempo
 - `app.py` menú en terminal
 - `web.py` interfaz web
 - `seed.py` datos iniciales
@@ -66,6 +79,25 @@ streamlit run web.py
 
 `petridepro:activas` guarda los folios vivos con su hora de expiración, así el panel ya no recorre todos los folios de la historia.
 
+## PostgreSQL
+
+| Tabla | Qué guarda |
+|---|---|
+| `usuarios` | dueños, choferes y la cuenta de la plataforma |
+| `billeteras` | saldo de cada usuario, `CHECK (saldo >= 0)` |
+| `choferes` | vehículo, zona y jaulas; `redis_pk` liga con Redis |
+| `viajes` | historial cobrado; el folio (de Redis) es la llave primaria |
+| `movimientos` | recargas, cobros, pagos y comisiones; un cobro suma cero |
+| `auditoria` | quién cambió qué, desde qué IP y cuándo (trigger) |
+
+La app no puede cambiar saldos directo: solo llama `recargar()` y `cobrar_viaje()`. El dueño paga la tarifa, el chofer recibe el 85 % y la plataforma el 15 %.
+
+| Usuario | Rol | Puede |
+|---|---|---|
+| `app_web` | `pr_app` | leer, dar de alta usuarios y choferes, recargar y cobrar con las funciones |
+| `reportes` | `pr_reportes` | leer `resumen_choferes` y `viajes` (sin correos ni saldos) |
+| `auditor` | `pr_auditor` | leer `auditoria` |
+
 ## Concurrencia
 
 En PetRide, `aceptar_viaje` leía el estado de la solicitud y después lo cambiaba en otro paso. Si dos choferes aceptaban al mismo tiempo, los dos leían `solicitado` y los dos se quedaban con el viaje (y uno perdía una jaula para siempre).
@@ -76,12 +108,16 @@ En PetRide, `aceptar_viaje` leía el estado de la solicitud y después lo cambia
 | Completar viaje | Script Lua: solo el primero que completa guarda el historial y regresa la jaula |
 | Contraoferta | WATCH + MULTI/EXEC: si otro cambió la solicitud antes, no se aplica |
 | Solicitar viaje | MULTI/EXEC: HSET, EXPIRE y ZADD entran juntos |
+| Cobrar viaje (PostgreSQL) | `FOR UPDATE` sobre las billeteras en el mismo orden (sin deadlock) y el folio como llave primaria: un viaje no se cobra dos veces |
+| Saldo (PostgreSQL) | `CHECK (saldo >= 0)` y validación dentro de la misma transacción bloqueada |
 
 Probarlo:
 
 ```bash
 python concurrencia.py v1 10   # como en PetRide: los 10 choferes reciben "aceptado"
 python concurrencia.py v2 10   # con Lua: solo uno gana el viaje
+python concurrencia.py cobro 10   # 10 cobros del mismo viaje: se cobra una vez
+python concurrencia.py saldo 10   # 10 viajes de $60 con $100 de saldo: pasa uno
 ```
 
 ## Nota sobre redis-om
