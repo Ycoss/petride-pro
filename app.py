@@ -1,8 +1,11 @@
-# menu de terminal de petride
+# menu de terminal de petride pro
+from psycopg import errors
 from redis_om import Migrator
-from models import Mascota, Chofer, Viaje
+
 from config import redis_conn as r
+from models import Chofer, Mascota
 import operacion as op
+import pagos
 
 Migrator().run()  # indices para .find()
 
@@ -23,21 +26,25 @@ def mostrar_mascotas():
 
 
 while True:
-    print("\n===== PETRIDE: viajes para mascotas =====")
-    print("1. Registrar mascota       6. Conectar chofer (60 s)")
-    print("2. Ver mascotas            7. Solicitar viaje")
-    print("3. Actualizar peso         8. Atender solicitud")
-    print("4. Eliminar mascota        9. Completar viaje")
-    print("5. Buscar por especie     10. Historial")
+    print("\n===== PETRIDE PRO: viajes para mascotas =====")
+    print("1. Registrar mascota       7. Solicitar viaje")
+    print("2. Ver mascotas            8. Atender solicitud")
+    print("3. Actualizar peso         9. Completar y cobrar")
+    print("4. Eliminar mascota       10. Historial (PostgreSQL)")
+    print("5. Buscar por especie     11. Recargar billetera")
+    print("6. Conectar chofer (60 s) 12. Billeteras")
     print("0. Salir")
     opcion = input("> ")
 
     if opcion == "1":  # create
-        mascota = Mascota(nombre=input("Nombre: "), especie=input("Especie: "),
-                          tamano=input("Tamaño (chico/mediano/grande): "),
-                          peso_kg=float(input("Peso kg: ")), dueno=input("Dueño: "))
-        mascota.save()
-        print("Guardada con pk:", mascota.pk)
+        duenos = pagos.duenos()
+        j = escoger([f"{d[1]} (saldo ${d[2]})" for d in duenos])
+        if j is not None:
+            mascota = Mascota(nombre=input("Nombre: "), especie=input("Especie: "),
+                              tamano=input("Tamaño (chico/mediano/grande): "), peso_kg=float(input("Peso kg: ")),
+                              dueno=duenos[j][1], dueno_id=duenos[j][0])
+            mascota.save()
+            print("Guardada con pk:", mascota.pk)
 
     elif opcion == "2":  # read
         for m in Mascota.find().all():
@@ -69,13 +76,13 @@ while True:
             op.conectar_chofer(choferes[i])
             print(f"{choferes[i].nombre} en línea por {op.TTL_CHOFER} s.")
 
-    elif opcion == "7":  # incr + hset + expire
+    elif opcion == "7":  # incr + multi/exec
         mascota = mostrar_mascotas()
         if mascota:
             folio = op.solicitar_viaje(mascota, input("Destino: "), float(input("Cuánto ofreces $: ")))
             print(f"Solicitud {folio} creada. Expira en {op.TTL_SOLICITUD} s si nadie la acepta.")
 
-    elif opcion == "8":  # aceptar, contraofertar o declinar
+    elif opcion == "8":  # aceptar (lua), contraofertar (watch) o declinar
         pendientes = [s for s in op.ver_solicitudes() if s["estado"] in ("solicitado", "contraoferta")]
         i = escoger([f"Folio {s['folio']}: {s['mascota']} -> {s['destino']} (${s['tarifa']}) {s['estado']}"
                      for s in pendientes])
@@ -98,22 +105,34 @@ while True:
         decision = input("a) aceptar  c) contraofertar  d) declinar: ")
         if decision == "a" and op.aceptar_viaje(s["folio"], en_linea[j]):
             print("Viaje aceptado.")
-        elif decision == "c":
-            op.contraofertar(s["folio"], en_linea[j], float(input("Nuevo precio $: ")))
+        elif decision == "c" and op.contraofertar(s["folio"], en_linea[j], float(input("Nuevo precio $: "))):
             print("Contraoferta enviada al dueño.")
         elif decision == "d":
             print("Solicitud declinada.")
 
-    elif opcion == "9":  # pasa al historial
+    elif opcion == "9":  # saga: cobra en postgresql y libera en redis
         en_curso = [s for s in op.ver_solicitudes() if s["estado"] == "en_curso"]
         i = escoger([f"Folio {s['folio']}: {s['mascota']} con {s['chofer']}" for s in en_curso])
         if i is not None and op.completar_viaje(en_curso[i]["folio"]):
-            print("Viaje completado y guardado en el historial.")
+            print("Viaje completado y cobrado.")
 
     elif opcion == "10":
-        for v in Viaje.find().all():
-            print(f"Folio {v.folio}: {v.mascota} -> {v.destino} | {v.chofer} | ${v.tarifa}")
+        for v in pagos.viajes():
+            print(f"Folio {v[0]}: {v[1]} ({v[2]}) -> {v[4]} | {v[3]} | ${v[5]} (comisión ${v[6]})")
         print("Viajes completados:", r.get("petridepro:completados") or 0)
+
+    elif opcion == "11":
+        duenos = pagos.duenos()
+        j = escoger([f"{d[1]} (saldo ${d[2]})" for d in duenos])
+        if j is not None:
+            try:
+                print("Nuevo saldo: $", pagos.recargar(duenos[j][0], float(input("Monto $: "))))
+            except errors.RaiseException as e:
+                print(str(e).splitlines()[0])
+
+    elif opcion == "12":
+        for b in pagos.billeteras():
+            print(f"{b[1]:<10} {b[2]:<11} ${b[3]}")
 
     elif opcion == "0":
         break
