@@ -1,77 +1,122 @@
-# viajes en tiempo real (set, hset, expire, incr, decr)
+# viajes en tiempo real: lua y watch para que dos choferes no tomen el mismo viaje
+import time
+
+import redis
+
 from config import redis_conn as r
 from models import Viaje
 
 TTL_CHOFER = 60
 TTL_SOLICITUD = 120
+TTL_EN_CURSO = 7200
+ACTIVAS = "petridepro:activas"  # sorted set: folio -> momento en que expira
+
+# lua corre completo sin que nadie se meta en medio (atomico)
+ACEPTAR = r.register_script("""
+local estado = redis.call('HGET', KEYS[1], 'estado')
+if estado ~= 'solicitado' and estado ~= 'contraoferta' then return 0 end
+if estado == 'contraoferta' and redis.call('HGET', KEYS[1], 'chofer_pk') ~= ARGV[2] then return 0 end
+if tonumber(redis.call('GET', KEYS[2]) or '0') <= 0 then return -1 end
+redis.call('DECR', KEYS[2])
+if estado == 'contraoferta' then
+  redis.call('HSET', KEYS[1], 'tarifa', redis.call('HGET', KEYS[1], 'contraoferta'))
+end
+redis.call('HSET', KEYS[1], 'estado', 'en_curso', 'chofer', ARGV[1], 'chofer_pk', ARGV[2])
+redis.call('EXPIRE', KEYS[1], ARGV[3])
+redis.call('ZADD', KEYS[3], ARGV[4], ARGV[5])
+return 1
+""")
+
+COMPLETAR = r.register_script("""
+if redis.call('HGET', KEYS[1], 'estado') ~= 'en_curso' then return {} end
+local datos = redis.call('HGETALL', KEYS[1])
+redis.call('INCR', 'petridepro:jaulas:' .. redis.call('HGET', KEYS[1], 'chofer_pk'))
+redis.call('INCR', KEYS[2])
+redis.call('DEL', KEYS[1])
+redis.call('ZREM', KEYS[3], ARGV[1])
+return datos
+""")
+
+
+def clave(folio):
+    return f"petridepro:solicitud:{folio}"
 
 
 def conectar_chofer(chofer):
-    r.set(f"petride:online:{chofer.pk}", chofer.zona)
-    r.expire(f"petride:online:{chofer.pk}", TTL_CHOFER)
-    if r.get(f"petride:jaulas:{chofer.pk}") is None:
-        r.set(f"petride:jaulas:{chofer.pk}", chofer.jaulas)
+    r.set(f"petridepro:online:{chofer.pk}", chofer.zona, ex=TTL_CHOFER)
+    r.setnx(f"petridepro:jaulas:{chofer.pk}", chofer.jaulas)
 
 
 def esta_en_linea(chofer):
-    return r.get(f"petride:online:{chofer.pk}") is not None
+    return r.exists(f"petridepro:online:{chofer.pk}") == 1
 
 
 def solicitar_viaje(mascota, destino, oferta):
-    folio = r.incr("petride:folio")
-    clave = f"petride:solicitud:{folio}"
-    r.hset(clave, mapping={"folio": folio, "estado": "solicitado", "mascota": mascota.nombre,
-                           "destino": destino, "tarifa": oferta})
-    r.expire(clave, TTL_SOLICITUD)
+    folio = r.incr("petridepro:folio")
+    # multi/exec: las tres escrituras entran juntas
+    with r.pipeline() as p:
+        p.hset(clave(folio), mapping={"folio": folio, "estado": "solicitado", "mascota": mascota.nombre,
+                                      "destino": destino, "tarifa": oferta})
+        p.expire(clave(folio), TTL_SOLICITUD)
+        p.zadd(ACTIVAS, {folio: time.time() + TTL_SOLICITUD})
+        p.execute()
     return folio
 
 
+# solo lee las activas, no todos los folios de la historia
 def ver_solicitudes():
-    solicitudes = []
-    for folio in range(1, int(r.get("petride:folio") or 0) + 1):
-        datos = r.hgetall(f"petride:solicitud:{folio}")
-        if datos:
-            solicitudes.append(datos)
-    return solicitudes
+    r.zremrangebyscore(ACTIVAS, "-inf", time.time())
+    folios = r.zrange(ACTIVAS, 0, -1)
+    with r.pipeline(transaction=False) as p:
+        for folio in folios:
+            p.hgetall(clave(folio))
+        return [datos for datos in p.execute() if datos]
+
+
+# watch: si otro cambia la solicitud antes del exec, no se aplica nada
+def cambiar_estado(folio, de, a, extra=None):
+    with r.pipeline() as p:
+        try:
+            p.watch(clave(folio))
+            if p.hget(clave(folio), "estado") != de:
+                return False
+            p.multi()
+            p.hset(clave(folio), mapping={"estado": a, **(extra or {})})
+            p.execute()
+            return True
+        except redis.WatchError:
+            return False
 
 
 # el chofer propone otro precio y el dueño decide
 def contraofertar(folio, chofer, monto):
-    r.hset(f"petride:solicitud:{folio}", mapping={"estado": "contraoferta", "contraoferta": monto,
-                                                 "chofer": chofer.nombre, "chofer_pk": chofer.pk})
-
-
-def rechazar_contraoferta(folio):
-    r.hset(f"petride:solicitud:{folio}", "estado", "solicitado")
-
-
-def aceptar_viaje(folio, chofer):
-    clave = f"petride:solicitud:{folio}"
-    estado = r.hget(clave, "estado")
-    if estado not in ("solicitado", "contraoferta"):
-        print("La solicitud ya expiró o ya fue tomada.")
+    if not cambiar_estado(folio, "solicitado", "contraoferta",
+                          {"contraoferta": monto, "chofer": chofer.nombre, "chofer_pk": chofer.pk}):
+        print("La solicitud ya cambió, no se mandó la contraoferta.")
         return False
-    # decr es atomico, si queda negativo no habia lugar
-    if r.decr(f"petride:jaulas:{chofer.pk}") < 0:
-        r.incr(f"petride:jaulas:{chofer.pk}")
-        print("El chofer no tiene jaulas libres.")
-        return False
-    if estado == "contraoferta":
-        r.hset(clave, "tarifa", r.hget(clave, "contraoferta"))
-    r.hset(clave, mapping={"estado": "en_curso", "chofer": chofer.nombre, "chofer_pk": chofer.pk})
-    r.expire(clave, 7200)
     return True
 
 
+def rechazar_contraoferta(folio):
+    return cambiar_estado(folio, "contraoferta", "solicitado")
+
+
+def aceptar_viaje(folio, chofer):
+    resultado = ACEPTAR(keys=[clave(folio), f"petridepro:jaulas:{chofer.pk}", ACTIVAS],
+                        args=[chofer.nombre, chofer.pk, TTL_EN_CURSO, time.time() + TTL_EN_CURSO, folio])
+    if resultado == 0:
+        print("La solicitud ya expiró o ya fue tomada.")
+    elif resultado == -1:
+        print("El chofer no tiene jaulas libres.")
+    return resultado == 1
+
+
 def completar_viaje(folio):
-    clave = f"petride:solicitud:{folio}"
-    datos = r.hgetall(clave)
-    if datos.get("estado") != "en_curso":
+    plano = COMPLETAR(keys=[clave(folio), "petridepro:completados", ACTIVAS], args=[folio])
+    if not plano:
         print("Solo se puede completar un viaje aceptado.")
         return False
+    datos = dict(zip(plano[::2], plano[1::2]))
     Viaje(folio=folio, mascota=datos["mascota"], chofer=datos["chofer"],
           destino=datos["destino"], tarifa=datos["tarifa"]).save()
-    r.incr(f"petride:jaulas:{datos['chofer_pk']}")
-    r.incr("petride:completados")
-    r.delete(clave)
     return True
