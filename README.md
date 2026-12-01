@@ -22,6 +22,12 @@ cp .env.example .env
 
 Poner en `.env` la URL de Redis y la de PostgreSQL (con el usuario `app_web`).
 
+Crear la base no relacional (índices y contadores):
+
+```bash
+grep -v '^#' redis/01_crear_bd.redis | redis-cli -u "$REDIS_URL" --no-auth-warning
+```
+
 Crear la base relacional (con el usuario dueño de la base):
 
 ```bash
@@ -56,6 +62,11 @@ streamlit run web.py
 - `sql/01_crear_bd.sql` tablas, restricciones, índices, vista y diccionario de datos
 - `sql/02_funciones.sql` funciones de cobro y triggers de auditoría (PL/pgSQL)
 - `sql/03_roles.sql` usuarios, roles y privilegios
+- `sql/04_eficiencia.sql` misma consulta con y sin índice (EXPLAIN ANALYZE)
+- `redis/01_crear_bd.redis` índices de búsqueda y contadores de Redis
+- `redis/02_usuarios.acl` usuarios y permisos de Redis (ACL)
+- `respaldo.py` respaldo de las dos bases con manifiesto y sha256
+- `restaurar.py` restaura un respaldo y verifica los conteos
 - `models.py` modelos Mascota, Chofer y Viaje (redis-om)
 - `operacion.py` choferes en línea, solicitudes y viajes (Lua y WATCH)
 - `concurrencia.py` laboratorio: muchos hilos hacen la misma operación al mismo tiempo
@@ -118,6 +129,36 @@ python concurrencia.py v1 10   # como en PetRide: los 10 choferes reciben "acept
 python concurrencia.py v2 10   # con Lua: solo uno gana el viaje
 python concurrencia.py cobro 10   # 10 cobros del mismo viaje: se cobra una vez
 python concurrencia.py saldo 10   # 10 viajes de $60 con $100 de saldo: pasa uno
+```
+
+## Usuarios de Redis
+
+En Redis Cloud se crean en Data Access (Redis ACLs, Roles y Users). En un Redis propio se usa `redis/02_usuarios.acl`.
+
+| Usuario | Regla | Puede |
+|---|---|---|
+| `app_petridepro` | `+@all -@dangerous ~petridepro:*` | todo en sus claves, sin `FLUSHALL`, `KEYS` ni `CONFIG`; no ve las claves de PetRide |
+| `reportes_petridepro` | `+@read ~petridepro:*` | solo leer |
+
+## Respaldo
+
+```bash
+python respaldo.py      # pg_dump de postgresql + DUMP de cada clave petridepro:* de redis
+python restaurar.py     # restaura el más reciente y compara los conteos
+```
+
+Cada respaldo queda en `respaldos/<fecha>/` con un `manifiesto.json` (conteos y sha256). Se guardan los últimos 7. Si se define `RESPALDO_REMOTO` (por ejemplo una carpeta de Google Drive) también se copia ahí. Además Neon permite restaurar a cualquier punto de las últimas 6 horas.
+
+## Versión web en Streamlit Cloud
+
+En *Manage app → Settings → Secrets*:
+
+```toml
+REDIS_URL = "redis://app_petridepro:<clave>@<host>:<puerto>"
+DATABASE_URL = "postgresql://app_web:<clave>@<host>/petride?sslmode=require"
+URL_REPORTES = "postgresql://reportes:<clave>@<host>/petride?sslmode=require"
+URL_AUDITOR = "postgresql://auditor:<clave>@<host>/petride?sslmode=require"
+REDIS_URL_REPORTES = "redis://reportes_petridepro:<clave>@<host>:<puerto>"
 ```
 
 ## Nota sobre redis-om
