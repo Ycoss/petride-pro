@@ -2,9 +2,11 @@
 import time
 
 import redis
+from psycopg import errors
 
 from config import redis_conn as r
-from models import Viaje
+from models import Chofer
+import pagos
 
 TTL_CHOFER = 60
 TTL_SOLICITUD = 120
@@ -27,14 +29,15 @@ redis.call('ZADD', KEYS[3], ARGV[4], ARGV[5])
 return 1
 """)
 
+# solo el primero que completa regresa la jaula y borra la solicitud
 COMPLETAR = r.register_script("""
-if redis.call('HGET', KEYS[1], 'estado') ~= 'en_curso' then return {} end
-local datos = redis.call('HGETALL', KEYS[1])
-redis.call('INCR', 'petridepro:jaulas:' .. redis.call('HGET', KEYS[1], 'chofer_pk'))
+if redis.call('HGET', KEYS[1], 'estado') ~= 'en_curso' then return 0 end
+if redis.call('HGET', KEYS[1], 'chofer_pk') ~= ARGV[2] then return 0 end
+redis.call('INCR', KEYS[4])
 redis.call('INCR', KEYS[2])
 redis.call('DEL', KEYS[1])
 redis.call('ZREM', KEYS[3], ARGV[1])
-return datos
+return 1
 """)
 
 
@@ -56,6 +59,7 @@ def solicitar_viaje(mascota, destino, oferta):
     # multi/exec: las tres escrituras entran juntas
     with r.pipeline() as p:
         p.hset(clave(folio), mapping={"folio": folio, "estado": "solicitado", "mascota": mascota.nombre,
+                                      "dueno": mascota.dueno, "dueno_id": mascota.dueno_id,
                                       "destino": destino, "tarifa": oferta})
         p.expire(clave(folio), TTL_SOLICITUD)
         p.zadd(ACTIVAS, {folio: time.time() + TTL_SOLICITUD})
@@ -111,12 +115,30 @@ def aceptar_viaje(folio, chofer):
     return resultado == 1
 
 
+# saga entre las dos bases:
+# 1. postgresql cobra (es la fuente de verdad del dinero; si el folio ya se cobro no cobra otra vez)
+# 2. redis libera la jaula y borra la solicitud con lua (solo una vez)
+# si el paso 2 falla, se puede volver a completar: el cobro no se repite y el ttl limpia la solicitud
 def completar_viaje(folio):
-    plano = COMPLETAR(keys=[clave(folio), "petridepro:completados", ACTIVAS], args=[folio])
-    if not plano:
+    datos = r.hgetall(clave(folio))
+    if datos.get("estado") != "en_curso":
         print("Solo se puede completar un viaje aceptado.")
         return False
-    datos = dict(zip(plano[::2], plano[1::2]))
-    Viaje(folio=folio, mascota=datos["mascota"], chofer=datos["chofer"],
-          destino=datos["destino"], tarifa=datos["tarifa"]).save()
+    chofer = Chofer.get(datos["chofer_pk"])
+    try:
+        pagos.cobrar_viaje(int(folio), int(datos["dueno_id"]), chofer.usuario_id,
+                           datos["mascota"], datos["destino"], datos["tarifa"])
+    except errors.CheckViolation:
+        print("El dueño no tiene saldo suficiente: recarga su billetera y vuelve a completar.")
+        return False
+    COMPLETAR(keys=[clave(folio), "petridepro:completados", ACTIVAS, f"petridepro:jaulas:{chofer.pk}"],
+              args=[folio, chofer.pk])
     return True
+
+
+# alta de chofer en las dos bases: primero postgresql (cuenta y billetera), luego redis
+def registrar_chofer(nombre, email, vehiculo, zona, jaulas):
+    usuario_id = pagos.crear_usuario(nombre, email, "chofer")
+    chofer = Chofer(nombre=nombre, vehiculo=vehiculo, zona=zona, jaulas=jaulas, usuario_id=usuario_id)
+    pagos.registrar_chofer(usuario_id, chofer.pk, vehiculo, zona, jaulas)
+    return chofer.save()
