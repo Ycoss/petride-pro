@@ -1,5 +1,5 @@
 # creacion de la base no relacional de petride pro (redis cloud)
-# uso: redis-cli -u "$REDIS_URL" --no-auth-warning < redis/01_crear_bd.redis
+# uso: grep -v '^#' redis/01_crear_bd.redis | redis-cli -u "$REDIS_URL" --no-auth-warning
 #
 # redis no tiene tablas: los objetos se crean al guardarlos (HSET).
 # lo que si se define antes son los indices de busqueda y los contadores.
