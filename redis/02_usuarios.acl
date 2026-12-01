@@ -1,0 +1,19 @@
+# usuarios y privilegios de redis (formato aclfile de redis)
+#
+# en redis cloud las mismas reglas se dan de alta en Data Access:
+#   Redis ACLs  app_petridepro       +@all -@dangerous ~petridepro:*
+#               reportes_petridepro  +@read ~petridepro:*
+#   Roles       rol_app_petridepro, rol_reportes_petridepro (base petride-db)
+#   Users       app_petridepro, reportes_petridepro
+#
+# en un redis propio: redis-server --aclfile redis/02_usuarios.acl
+# las contraseñas no van en el repo: cambiar CLAVE_APP y CLAVE_REPORTES antes de usarlo
+#
+# ~petridepro:*   solo puede tocar las claves de petride pro (no las de petride del parcial)
+# -@dangerous     sin FLUSHALL, KEYS, CONFIG, DEBUG, SHUTDOWN...
+# +@read          solo lectura
+
+user default off
+user admin on >CLAVE_ADMIN ~* &* +@all
+user app_petridepro on >CLAVE_APP ~petridepro:* +@all -@dangerous
+user reportes_petridepro on >CLAVE_REPORTES ~petridepro:* +@read

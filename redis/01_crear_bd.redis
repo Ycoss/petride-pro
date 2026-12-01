@@ -1,0 +1,28 @@
+# creacion de la base no relacional de petride pro (redis cloud)
+# uso: redis-cli -u "$REDIS_URL" --no-auth-warning < redis/01_crear_bd.redis
+#
+# redis no tiene tablas: los objetos se crean al guardarlos (HSET).
+# lo que si se define antes son los indices de busqueda y los contadores.
+# los indices son los mismos que crea Migrator() de redis-om a partir de models.py.
+
+# indice de mascotas: busqueda por especie, dueño y peso
+FT.CREATE petridepro:mascota:index ON HASH PREFIX 1 petridepro:mascota: SCHEMA pk TAG SEPARATOR | especie TAG SEPARATOR | peso_kg NUMERIC dueno TAG SEPARATOR | dueno_id NUMERIC
+
+# indice de choferes: busqueda por zona y por su usuario en postgresql
+FT.CREATE petridepro:chofer:index ON HASH PREFIX 1 petridepro:chofer: SCHEMA pk TAG SEPARATOR | zona TAG SEPARATOR | usuario_id NUMERIC
+
+# contadores (NX: solo si no existen, para no reiniciar folios)
+SET petridepro:folio 0 NX
+SET petridepro:completados 0 NX
+
+# estructuras que crea la app al usarse:
+# petridepro:mascota:<pk>       hash        sin ttl
+# petridepro:chofer:<pk>        hash        sin ttl
+# petridepro:online:<pk>        string      ttl 60 s
+# petridepro:jaulas:<pk>        string      contador DECR / INCR
+# petridepro:solicitud:<folio>  hash        ttl 120 s (solicitado) / 7200 s (en curso)
+# petridepro:activas            sorted set  folio -> hora en que expira
+
+# comprobar
+FT._LIST
+DBSIZE
