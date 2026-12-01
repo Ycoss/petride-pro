@@ -52,10 +52,10 @@ def aceptar_v1(folio, chofer):
 
 
 def prueba_redis():
-    choferes = [Chofer(nombre=f"Prueba {i}", vehiculo="-", zona="Centro", jaulas=1).save() for i in range(N)]
+    choferes = [Chofer(nombre=f"Prueba {i}", vehiculo="-", zona="Centro", jaulas=1, usuario_id=0).save() for i in range(N)]
     for c in choferes:
         op.conectar_chofer(c)
-    mascota = Mascota(nombre="Firulais", especie="perro", tamano="grande", peso_kg=30, dueno="Ana")
+    mascota = Mascota(nombre="Firulais", especie="perro", tamano="grande", peso_kg=30, dueno="Ana", dueno_id=0)
     folio = op.solicitar_viaje(mascota, "Veterinaria", 150)
     aceptar = aceptar_v1 if MODO == "v1" else op.aceptar_viaje
 
