@@ -131,8 +131,10 @@ def completar_viaje(folio):
     except errors.CheckViolation:
         print("El dueño no tiene saldo suficiente: recarga su billetera y vuelve a completar.")
         return False
-    COMPLETAR(keys=[clave(folio), "petridepro:completados", ACTIVAS, f"petridepro:jaulas:{chofer.pk}"],
-              args=[folio, chofer.pk])
+    if not COMPLETAR(keys=[clave(folio), "petridepro:completados", ACTIVAS, f"petridepro:jaulas:{chofer.pk}"],
+                     args=[folio, chofer.pk]):
+        print("El viaje ya se habia completado.")
+        return False
     return True
 
 

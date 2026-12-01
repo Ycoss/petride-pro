@@ -24,6 +24,7 @@ def carrera(funcion, argumentos):
     resultados = []
 
     def correr(arg):
+        r.ping()  # abre la conexion antes, para que todos salgan parejos
         salida.wait()
         try:
             resultados.append(funcion(arg))
@@ -46,7 +47,7 @@ def aceptar_v1(folio, chofer):
     if r.decr(f"petridepro:jaulas:{chofer.pk}") < 0:
         r.incr(f"petridepro:jaulas:{chofer.pk}")
         return False
-    time.sleep(0.01)  # la latencia de red hace mas grande la ventana
+    time.sleep(0.3)  # lo que tarda el celular del chofer entre ver la solicitud y confirmarla
     r.hset(clave, mapping={"estado": "en_curso", "chofer": chofer.nombre, "chofer_pk": chofer.pk})
     return True
 
